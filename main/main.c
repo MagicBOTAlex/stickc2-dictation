@@ -62,17 +62,7 @@ static void on_button(bool pressed)
     }
 }
 
-static void on_button_b_single(void)
-{
-    esp_err_t err = ble_hid_send_select_all_delete();
-    if (err == ESP_OK) {
-        ESP_LOGI(TAG, "sent Ctrl+A then Backspace");
-    } else if (err == ESP_ERR_INVALID_STATE) {
-        ESP_LOGW(TAG, "select-all+backspace skipped: not connected/encrypted");
-    }
-}
-
-static void on_button_b_double(void)
+static void on_button_b_click(void)
 {
     esp_err_t err = ble_hid_send_enter();
     if (err == ESP_OK) {
@@ -105,12 +95,9 @@ static void test_console_task(void *arg)
             on_button(true);
             vTaskDelay(pdMS_TO_TICKS(100));
             on_button(false);
-        } else if (c == 's') {
-            ESP_LOGI(TAG, "TEST: B single-click action");
-            on_button_b_single();
         } else if (c == 'e') {
-            ESP_LOGI(TAG, "TEST: B double-click action");
-            on_button_b_double();
+            ESP_LOGI(TAG, "TEST: B click action");
+            on_button_b_click();
         }
     }
 }
@@ -140,7 +127,7 @@ void app_main(void)
 
     battery_init();
     ble_hid_init();
-    button_init(on_button, on_button_b_single, on_button_b_double);
+    button_init(on_button, on_button_b_click);
 
     /* With rollback enabled a freshly OTA'd image boots as PENDING_VERIFY.
      * Mark it valid once the peripherals and tasks above are up. */
@@ -161,6 +148,5 @@ void app_main(void)
     configASSERT(ok == pdPASS);
 #endif
 
-    ESP_LOGI(TAG,
-             "ready: hold A = F13; B single = Ctrl+A Backspace; B double = Enter");
+    ESP_LOGI(TAG, "ready: hold A = F13; B click = Enter");
 }

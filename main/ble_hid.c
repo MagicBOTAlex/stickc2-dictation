@@ -23,10 +23,7 @@
 #define DEVICE_NAME "StickC2 Dictate"
 #define HID_REPORT_ID_KEYBOARD 1
 #define HID_KEY_F13 0x68
-#define HID_KEY_A 0x04
 #define HID_KEY_ENTER 0x28
-#define HID_KEY_BACKSPACE 0x2A
-#define HID_MOD_LEFT_CTRL 0x01
 
 /* Standard boot-keyboard report map: 8-byte input report (report ID 1):
  * modifiers, reserved, 6 key slots; plus the 5-bit LED output report. */
@@ -368,16 +365,4 @@ esp_err_t ble_hid_send_f13(bool pressed)
 esp_err_t ble_hid_send_enter(void)
 {
     return send_key_tap(0, HID_KEY_ENTER, 40);
-}
-
-esp_err_t ble_hid_send_select_all_delete(void)
-{
-    esp_err_t err = send_key_tap(HID_MOD_LEFT_CTRL, HID_KEY_A, 40);
-    if (err != ESP_OK) {
-        return err;
-    }
-    /* Backspace is sent after select-all has been released, so the field's
-     * selection is replaced by nothing (one key event instead of a backspace
-     * storm). */
-    return send_key_tap(0, HID_KEY_BACKSPACE, 40);
 }

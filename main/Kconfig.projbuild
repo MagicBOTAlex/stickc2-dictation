@@ -5,9 +5,8 @@ menu "StickC2 dictation"
         default n
         help
             Accept single-byte commands on UART0: 'd' sends F13 down,
-            'u' sends F13 up, 't' taps F13, 's' runs the single-click
-            select-all+Backspace action, 'e' sends Enter. Used to verify the
-            HID path and desktop bridge without physically pressing buttons.
-            Off in normal builds.
+            'u' sends F13 up, 't' taps F13, 'e' sends Enter. Used to verify
+            the HID path and desktop bridge without physically pressing
+            buttons. Off in normal builds.
 
 endmenu

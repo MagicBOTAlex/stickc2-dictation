@@ -5,11 +5,7 @@ and text-field control, with BLE OTA updates.
 
 - **Hold button A** → `F13` down → desktop dictation starts.
 - **Release button A** → `F13` up → dictation stops.
-- **Single click button B** → `Ctrl+A`, then `Backspace` → selects and deletes
-  the contents of the focused text field (one key event instead of a backspace
-  storm).
-- **Double click button B** → `Enter`. A single click waits 350 ms to make sure
-  no second click is coming; the double-click Enter fires immediately.
+- **Click button B** → `Enter`.
 - **OTA** → BLE GATT upload (`stickc2-ota`) to the inactive `ota_0`/`ota_1`
   slot, no Wi-Fi and no re-pairing. The uploader waits for the reboot and
   reconnects the HID link automatically.
@@ -26,7 +22,7 @@ untouched.
 ```
 M5StickC Plus2 (ESP-IDF, NimBLE)
   button A (GPIO37): F13 down/up
-  button B (GPIO39): single = Ctrl+A + Backspace, double = Enter
+  button B (GPIO39): one click = Enter
         │ BLE HID keyboard, bonded
         ▼
   "StickC2 Dictate" input device
@@ -104,8 +100,7 @@ Write single bytes to `/dev/ttyACM1` at 115200:
 | --- | --- |
 | `d` / `u` | F13 down / up |
 | `t` | F13 tap |
-| `s` | B single-click action: Ctrl+A then Backspace |
-| `e` | B double-click action: Enter |
+| `e` | B click action: Enter |
 
 The normal `build/` has the test console disabled
 (`# CONFIG_APP_TEST_CONSOLE is not set`).
@@ -129,8 +124,8 @@ journalctl --user -u stickc2-dictation.service -f
 The bridge finds the input device by name `StickC2 Dictate`, grabs only that
 device (so F13 does not leak into applications), maps F13 press/release to
 Vocalinux `Start`/`Stop`, ignores kernel auto-repeat, and stops dictation if
-the Stick disconnects or the bridge stops. B chords are handled entirely by the
-keyboard driver/desktop; the bridge does not intercept them.
+the Stick disconnects or the bridge stops. The B → Enter key is handled
+entirely by the keyboard driver/desktop; the bridge does not intercept it.
 
 ## OTA updates
 
@@ -205,7 +200,7 @@ deletes its old bond and accepts the new one.
 - Battery voltage is read from GPIO38 (1:1 divider) once a minute and reported
   through the HID Battery Service.
 
-Battery was ~60% on 2026-12-15 while on the USB port after the final OTA.
+Battery was ~57% on 2026-12-15 while on the USB port after the final OTA.
 Long-term battery runtime has not been measured.
 
 ## Verified
@@ -220,12 +215,12 @@ Long-term battery runtime has not been measured.
 - With the test console and `evtest`:
   - F13 down/up/tap produces `KEY_F13` value 1/0 (and value 2 auto-repeat while
     held); a 2 s hold yields exactly one Vocalinux `Start` and one `Stop`.
-  - B single-click action produces `KEY_LEFTCTRL+A` down/up then
-    `KEY_BACKSPACE` down/up.
-  - B double-click action produces `KEY_ENTER` down/up.
+  - B click action produces `KEY_ENTER` down/up.
 - The physical button A hold was confirmed by the user with live dictation.
-- Battery Service reports a real level (60% at the final check).
+- BLE OTA was used for the final B-click firmware update (`ota_0 → ota_1`),
+  including automatic post-reboot reconnect.
+- Battery Service reports a real level (57% at the final check).
 
-Not machine-verified: physical button B clicks (the gesture state machine is
-implemented and the emitted chords were verified with `evtest`), running on the
-internal battery after unplugging USB, and multi-day battery life.
+Not machine-verified: the physical button B click itself (the Enter chord is
+verified with `evtest`; B fires on the debounced press), running on the internal
+battery after unplugging USB, and multi-day battery life.
