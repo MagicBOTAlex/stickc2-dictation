@@ -1,5 +1,6 @@
 #include "sdkconfig.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 
 #include "battery.h"
@@ -9,6 +10,7 @@
 #include "driver/gpio.h"
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_ota_ops.h"
 #include "esp_pm.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -60,6 +62,26 @@ static void on_button(bool pressed)
     }
 }
 
+static void on_button_b_single(void)
+{
+    esp_err_t err = ble_hid_send_select_all_delete();
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "sent Ctrl+A then Backspace");
+    } else if (err == ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "select-all+backspace skipped: not connected/encrypted");
+    }
+}
+
+static void on_button_b_double(void)
+{
+    esp_err_t err = ble_hid_send_enter();
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "sent Enter");
+    } else if (err == ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "Enter skipped: not connected/encrypted");
+    }
+}
+
 #if CONFIG_APP_TEST_CONSOLE
 static void test_console_task(void *arg)
 {
@@ -83,6 +105,12 @@ static void test_console_task(void *arg)
             on_button(true);
             vTaskDelay(pdMS_TO_TICKS(100));
             on_button(false);
+        } else if (c == 's') {
+            ESP_LOGI(TAG, "TEST: B single-click action");
+            on_button_b_single();
+        } else if (c == 'e') {
+            ESP_LOGI(TAG, "TEST: B double-click action");
+            on_button_b_double();
         }
     }
 }
@@ -112,12 +140,27 @@ void app_main(void)
 
     battery_init();
     ble_hid_init();
-    button_init(on_button);
+    button_init(on_button, on_button_b_single, on_button_b_double);
+
+    /* With rollback enabled a freshly OTA'd image boots as PENDING_VERIFY.
+     * Mark it valid once the peripherals and tasks above are up. */
+    esp_err_t ota_err = esp_ota_mark_app_valid_cancel_rollback();
+    if (ota_err != ESP_OK) {
+        ESP_LOGD(TAG, "rollback confirm not needed: %s", esp_err_to_name(ota_err));
+    } else {
+        ESP_LOGI(TAG, "application marked valid (OTA rollback cancelled)");
+    }
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    if (running) {
+        ESP_LOGI(TAG, "running partition: %s at 0x%" PRIx32, running->label,
+                 running->address);
+    }
 
 #if CONFIG_APP_TEST_CONSOLE
     BaseType_t ok = xTaskCreate(test_console_task, "test_console", 3072, NULL, 5, NULL);
     configASSERT(ok == pdPASS);
 #endif
 
-    ESP_LOGI(TAG, "ready: hold A for F13 down / dictation start, release for up / stop");
+    ESP_LOGI(TAG,
+             "ready: hold A = F13; B single = Ctrl+A Backspace; B double = Enter");
 }

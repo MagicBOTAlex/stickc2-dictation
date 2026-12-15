@@ -16,3 +16,9 @@ bool ble_hid_ready(void);
  * while the host sees an ordinary keyboard.
  */
 esp_err_t ble_hid_send_f13(bool pressed);
+
+/* Send Enter (key down, short hold, key up). */
+esp_err_t ble_hid_send_enter(void);
+
+/* Delete the whole text field with Ctrl+A followed by Backspace. */
+esp_err_t ble_hid_send_select_all_delete(void);

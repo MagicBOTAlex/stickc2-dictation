@@ -1,5 +1,6 @@
 #include "battery.h"
 #include "ble_hid.h"
+#include "ota_ble.h"
 
 #include <inttypes.h>
 #include <string.h>
@@ -22,6 +23,10 @@
 #define DEVICE_NAME "StickC2 Dictate"
 #define HID_REPORT_ID_KEYBOARD 1
 #define HID_KEY_F13 0x68
+#define HID_KEY_A 0x04
+#define HID_KEY_ENTER 0x28
+#define HID_KEY_BACKSPACE 0x2A
+#define HID_MOD_LEFT_CTRL 0x01
 
 /* Standard boot-keyboard report map: 8-byte input report (report ID 1):
  * modifiers, reserved, 6 key slots; plus the 5-bit LED output report. */
@@ -178,6 +183,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
         s_connected = false;
         s_encrypted = false;
+        ota_ble_on_disconnect();
         advertise(true);
         return 0;
 
@@ -299,6 +305,7 @@ void ble_hid_init(void)
     ESP_ERROR_CHECK(esp_hidd_dev_init(&s_hid_config, ESP_HID_TRANSPORT_BLE,
                                      hid_event, &s_hid_dev));
     ESP_ERROR_CHECK(ble_svc_gap_device_name_set(DEVICE_NAME) == 0 ? ESP_OK : ESP_FAIL);
+    ota_ble_init();
 
     /* Refresh the HID battery level once a minute; a one-shot ADC read and a
      * GATT value update cost very little compared with the BLE connection. */
@@ -317,22 +324,60 @@ bool ble_hid_ready(void)
     return s_connected && s_encrypted;
 }
 
+static esp_err_t send_keyboard_report(uint8_t modifier, uint8_t key)
+{
+    if (!s_hid_dev || !ble_hid_ready()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    uint8_t report[8] = {0};
+    report[0] = modifier;
+    report[2] = key;
+    esp_err_t err = esp_hidd_dev_input_set(s_hid_dev, 0, HID_REPORT_ID_KEYBOARD,
+                                           report, sizeof(report));
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "keyboard report failed: %s", esp_err_to_name(err));
+    }
+    return err;
+}
+
+/* Press modifier+key, hold for hold_ms, then release both. */
+static esp_err_t send_key_tap(uint8_t modifier, uint8_t key, uint32_t hold_ms)
+{
+    esp_err_t err = send_keyboard_report(modifier, key);
+    if (err != ESP_OK) {
+        return err;
+    }
+    vTaskDelay(pdMS_TO_TICKS(hold_ms));
+    err = send_keyboard_report(0, 0);
+    if (err != ESP_OK) {
+        return err;
+    }
+    vTaskDelay(pdMS_TO_TICKS(hold_ms));
+    return ESP_OK;
+}
+
 esp_err_t ble_hid_send_f13(bool pressed)
 {
     if (!s_hid_dev || !ble_hid_ready()) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    uint8_t report[8] = {0};
-    if (pressed) {
-        report[2] = HID_KEY_F13;
-    }
+    return send_keyboard_report(0, pressed ? HID_KEY_F13 : 0);
+}
 
-    esp_err_t err = esp_hidd_dev_input_set(s_hid_dev, 0, HID_REPORT_ID_KEYBOARD,
-                                           report, sizeof(report));
+esp_err_t ble_hid_send_enter(void)
+{
+    return send_key_tap(0, HID_KEY_ENTER, 40);
+}
+
+esp_err_t ble_hid_send_select_all_delete(void)
+{
+    esp_err_t err = send_key_tap(HID_MOD_LEFT_CTRL, HID_KEY_A, 40);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "F13 %s report failed: %s", pressed ? "down" : "up",
-                 esp_err_to_name(err));
+        return err;
     }
-    return err;
+    /* Backspace is sent after select-all has been released, so the field's
+     * selection is replaced by nothing (one key event instead of a backspace
+     * storm). */
+    return send_key_tap(0, HID_KEY_BACKSPACE, 40);
 }
