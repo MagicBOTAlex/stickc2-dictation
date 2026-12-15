@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Bridge M5StickC Plus2 F13 events to Vocalinux hold-to-talk.
+"""Bridge M5StickC Plus2 keyboard events to Vocalinux hold-to-talk.
 
 Button A is a real keyboard key on the desktop: F13-down while held,
-F13-up on release. This service grabs only that input device, ignores the
-kernel's auto-repeat events, and calls Vocalinux's D-Bus Start/Stop methods.
+F13-up on release. This service grabs only that input device, handles F13
+itself (suppressing it from applications), and forwards every other key
+(button B's Enter) through a virtual keyboard so it reaches the focused app.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import sys
 import time
 
 import evdev
-from evdev import ecodes
+from evdev import UInput, ecodes
 
 DEVICE_NAME = "StickC2 Dictate"
 KEY = ecodes.KEY_F13
@@ -93,6 +94,20 @@ class Bridge:
             dev.close()
             raise RuntimeError(f"cannot grab {dev.path}: {exc}") from exc
 
+        # The device is grabbed so F13 stays out of applications. Everything
+        # else (notably B's Enter) must still reach the desktop, so mirror
+        # non-F13 events through a virtual keyboard created from this device.
+        try:
+            ui = UInput.from_device(dev, name="StickC2 Dictate Keys")
+        except OSError as exc:
+            try:
+                dev.ungrab()
+            except OSError:
+                pass
+            dev.close()
+            raise RuntimeError(f"cannot create uinput passthrough: {exc}") from exc
+        log(f"forwarding non-F13 keys via {ui.device.path}")
+
         try:
             try:
                 active = dev.active_keys()
@@ -103,19 +118,40 @@ class Bridge:
                 self.set_held(True)
 
             # read_loop() selects until events are ready; value 1 = press,
-            # 0 = release, 2 = kernel auto-repeat.
+            # 0 = release, 2 = kernel auto-repeat. Input reports are batched
+            # until SYN_REPORT so an F13 report (including its MSC_SCAN) can
+            # be dropped cleanly while every other key is forwarded.
+            pending: list[evdev.InputEvent] = []
+            forward = False
             for event in dev.read_loop():
-                if event.type != ecodes.EV_KEY or event.code != KEY:
+                if event.type == ecodes.EV_SYN and event.code == ecodes.SYN_REPORT:
+                    if forward:
+                        for item in pending:
+                            ui.write(item.type, item.code, item.value)
+                        ui.syn()
+                    pending = []
+                    forward = False
                     continue
-                if event.value == 1:
-                    self.set_held(True)
-                elif event.value == 0:
-                    self.set_held(False)
-                # value == 2: kernel key repeat while held; not a new hold.
+
+                if event.type == ecodes.EV_KEY and event.code == KEY:
+                    if event.value == 1:
+                        self.set_held(True)
+                    elif event.value == 0:
+                        self.set_held(False)
+                    # value == 2: kernel key repeat while held; not a new hold.
+                    continue
+
+                pending.append(event)
+                if event.type == ecodes.EV_KEY:
+                    forward = True
         finally:
             # If the Stick disconnects or the service stops mid-hold, make
             # sure dictation does not stay running forever.
             self.release()
+            try:
+                ui.close()
+            except OSError:
+                pass
             try:
                 dev.ungrab()
             except OSError:

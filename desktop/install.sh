@@ -19,5 +19,7 @@ ln -sfn "$project_dir/desktop/stickc2-dictation.service" \
     "$unit_dir/stickc2-dictation.service"
 
 systemctl --user daemon-reload
-systemctl --user enable --now stickc2-dictation.service
+systemctl --user enable stickc2-dictation.service
+# enable --now does not replace an already-running process after a rebuild.
+systemctl --user restart stickc2-dictation.service
 systemctl --user --no-pager --lines=0 status stickc2-dictation.service | head -12

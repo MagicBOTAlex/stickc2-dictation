@@ -113,7 +113,7 @@ The normal `build/` has the test console disabled
 
 This builds `#bridge` and `#ota` with Nix, links them under
 `~/.local/share/stickc2-dictation/`, links `stickc2-ota` into `~/.local/bin/`,
-links the unit into `~/.config/systemd/user/`, and enables
+links the unit into `~/.config/systemd/user/`, enables and restarts
 `stickc2-dictation.service` for the user (no root).
 
 ```bash
@@ -121,11 +121,13 @@ systemctl --user status stickc2-dictation.service
 journalctl --user -u stickc2-dictation.service -f
 ```
 
-The bridge finds the input device by name `StickC2 Dictate`, grabs only that
-device (so F13 does not leak into applications), maps F13 press/release to
-Vocalinux `Start`/`Stop`, ignores kernel auto-repeat, and stops dictation if
-the Stick disconnects or the bridge stops. The B → Enter key is handled
-entirely by the keyboard driver/desktop; the bridge does not intercept it.
+The bridge finds the input device by name `StickC2 Dictate` and grabs only that
+device. It suppresses F13 itself and maps F13 press/release to Vocalinux
+`Start`/`Stop`, ignoring kernel auto-repeat, and stops dictation if the Stick
+disconnects or the bridge stops. All non-F13 keys — button B's Enter — are
+forwarded through a virtual keyboard named `StickC2 Dictate Keys`
+(`/dev/uinput`), so they reach the focused application normally. Without this
+passthrough the grabbed device would swallow Enter.
 
 ## OTA updates
 
@@ -215,12 +217,13 @@ Long-term battery runtime has not been measured.
 - With the test console and `evtest`:
   - F13 down/up/tap produces `KEY_F13` value 1/0 (and value 2 auto-repeat while
     held); a 2 s hold yields exactly one Vocalinux `Start` and one `Stop`.
-  - B click action produces `KEY_ENTER` down/up.
+  - B click action (`e`) with the bridge running produces `KEY_ENTER` down/up
+    on the virtual `StickC2 Dictate Keys` keyboard and F13 is not forwarded.
 - The physical button A hold was confirmed by the user with live dictation.
 - BLE OTA was used for the final B-click firmware update (`ota_0 → ota_1`),
   including automatic post-reboot reconnect.
 - Battery Service reports a real level (57% at the final check).
 
-Not machine-verified: the physical button B click itself (the Enter chord is
-verified with `evtest`; B fires on the debounced press), running on the internal
-battery after unplugging USB, and multi-day battery life.
+Not machine-verified: the physical button B click itself (GPIO39 and the Enter
+chord are verified, and the forwarded Enter is verified with `evtest`), running
+on the internal battery after unplugging USB, and multi-day battery life.
