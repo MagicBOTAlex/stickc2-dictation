@@ -1,0 +1,18 @@
+#pragma once
+
+#include <stdbool.h>
+#include "esp_err.h"
+
+/* Bring up the BLE HID keyboard and start advertising. */
+void ble_hid_init(void);
+
+/* True once connected to the bonded host and the link is encrypted. */
+bool ble_hid_ready(void);
+
+/*
+ * Send the push-to-talk key (F13, USB HID usage 0x68).
+ * pressed=true sends key-down; pressed=false sends key-up.
+ * Sending one key-down and one key-up per hold gives push-to-talk semantics
+ * while the host sees an ordinary keyboard.
+ */
+esp_err_t ble_hid_send_f13(bool pressed);
