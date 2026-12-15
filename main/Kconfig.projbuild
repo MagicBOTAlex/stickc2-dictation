@@ -1,0 +1,12 @@
+menu "StickC2 dictation"
+
+    config APP_TEST_CONSOLE
+        bool "Enable UART F13 test console"
+        default n
+        help
+            Accept single-byte commands on UART0: 'd' sends F13 down,
+            'u' sends F13 up, 't' taps F13. Used to verify the HID path and
+            desktop bridge without physically pressing the button. Off in
+            normal builds.
+
+endmenu

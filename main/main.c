@@ -1,3 +1,8 @@
+#include "sdkconfig.h"
+
+#include <stdio.h>
+
+#include "battery.h"
 #include "button.h"
 #include "ble_hid.h"
 
@@ -55,6 +60,34 @@ static void on_button(bool pressed)
     }
 }
 
+#if CONFIG_APP_TEST_CONSOLE
+static void test_console_task(void *arg)
+{
+    (void)arg;
+    setvbuf(stdin, NULL, _IONBF, 0);
+
+    for (;;) {
+        int c = fgetc(stdin);
+        if (c == EOF) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+        if (c == 'd') {
+            ESP_LOGI(TAG, "TEST: F13 down");
+            on_button(true);
+        } else if (c == 'u') {
+            ESP_LOGI(TAG, "TEST: F13 up");
+            on_button(false);
+        } else if (c == 't') {
+            ESP_LOGI(TAG, "TEST: F13 tap");
+            on_button(true);
+            vTaskDelay(pdMS_TO_TICKS(100));
+            on_button(false);
+        }
+    }
+}
+#endif
+
 void app_main(void)
 {
     board_early_init();
@@ -77,8 +110,14 @@ void app_main(void)
     };
     ESP_ERROR_CHECK(esp_pm_configure(&pm));
 
+    battery_init();
     ble_hid_init();
     button_init(on_button);
+
+#if CONFIG_APP_TEST_CONSOLE
+    BaseType_t ok = xTaskCreate(test_console_task, "test_console", 3072, NULL, 5, NULL);
+    configASSERT(ok == pdPASS);
+#endif
 
     ESP_LOGI(TAG, "ready: hold A for F13 down / dictation start, release for up / stop");
 }

@@ -1,0 +1,2 @@
+# Test-only overlay: enables the UART F13 test console.
+CONFIG_APP_TEST_CONSOLE=y

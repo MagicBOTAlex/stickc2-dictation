@@ -62,7 +62,9 @@ void button_init(button_callback_t callback)
     const gpio_config_t io = {
         .pin_bit_mask = 1ULL << BUTTON_GPIO,
         .mode = GPIO_MODE_INPUT,
-        .pull_up_en = GPIO_PULLUP_ENABLE,
+        /* GPIO37 is input-only and has no internal pull-up; the board has an
+         * external 10 kOhm pull-up. */
+        .pull_up_en = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_ANYEDGE,
     };

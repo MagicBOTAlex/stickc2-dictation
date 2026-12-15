@@ -1,3 +1,4 @@
+#include "battery.h"
 #include "ble_hid.h"
 
 #include <inttypes.h>
@@ -6,6 +7,7 @@
 #include "esp_bt.h"
 #include "esp_hidd.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "host/ble_gap.h"
@@ -51,15 +53,15 @@ static const uint8_t keyboard_report_map[] = {
     0x95, 0x06,        //   Report Count (6)
     0x75, 0x08,        //   Report Size (8)
     0x15, 0x00,        //   Logical Minimum (0)
-    0x25, 0x65,        //   Logical Maximum (0x65)
+    0x25, 0x73,        //   Logical Maximum (0x73, includes F13-F24)
     0x05, 0x07,        //   Usage Page (Keyboard/Keypad)
     0x19, 0x00,        //   Usage Minimum (0)
-    0x29, 0x65,        //   Usage Maximum (0x65)
+    0x29, 0x73,        //   Usage Maximum (0x73, includes F13-F24)
     0x81, 0x00,        //   Input (Data, Array)
     0xC0,              // End Collection
 };
 
-static const esp_hid_raw_report_map_t s_report_maps[] = {
+static esp_hid_raw_report_map_t s_report_maps[] = {
     {
         .data = keyboard_report_map,
         .len = sizeof(keyboard_report_map),
@@ -84,9 +86,27 @@ static volatile bool s_connected;
 static volatile bool s_encrypted;
 static bool s_adv_fast = true;
 static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+static esp_timer_handle_t s_battery_timer;
+
+void ble_store_config_init(void);
 
 static void advertise(bool fast);
 static int gap_event(struct ble_gap_event *event, void *arg);
+
+static void battery_update(void *arg)
+{
+    (void)arg;
+    if (!s_hid_dev) {
+        return;
+    }
+    uint8_t level = battery_percent();
+    esp_err_t err = esp_hidd_dev_battery_set(s_hid_dev, level);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "battery level update failed: %s", esp_err_to_name(err));
+    } else {
+        ESP_LOGI(TAG, "battery reported: %u%%", level);
+    }
+}
 
 static void advertise(bool fast)
 {
@@ -167,6 +187,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
                  s_encrypted ? "enabled" : "not enabled",
                  event->enc_change.status);
         if (s_encrypted) {
+            battery_update(NULL);
             /* Ask for a power-friendly HID connection: 30-50 ms interval,
              * latency 4, 2 s supervision timeout. The host may choose
              * different values; failures are harmless. */
@@ -219,6 +240,7 @@ static void hid_event(void *handler_args, esp_event_base_t base, int32_t id,
     switch ((esp_hidd_event_t)id) {
     case ESP_HIDD_START_EVENT:
         ESP_LOGI(TAG, "HID device started");
+        battery_update(NULL);
         advertise(true);
         break;
     case ESP_HIDD_CONNECT_EVENT:
@@ -277,6 +299,15 @@ void ble_hid_init(void)
     ESP_ERROR_CHECK(esp_hidd_dev_init(&s_hid_config, ESP_HID_TRANSPORT_BLE,
                                      hid_event, &s_hid_dev));
     ESP_ERROR_CHECK(ble_svc_gap_device_name_set(DEVICE_NAME) == 0 ? ESP_OK : ESP_FAIL);
+
+    /* Refresh the HID battery level once a minute; a one-shot ADC read and a
+     * GATT value update cost very little compared with the BLE connection. */
+    const esp_timer_create_args_t timer_args = {
+        .callback = battery_update,
+        .name = "battery",
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&timer_args, &s_battery_timer));
+    ESP_ERROR_CHECK(esp_timer_start_periodic(s_battery_timer, 60LL * 1000 * 1000));
 
     ESP_ERROR_CHECK(esp_nimble_enable(host_task));
 }
