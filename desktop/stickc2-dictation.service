@@ -1,0 +1,13 @@
+[Unit]
+Description=StickC2 hold-to-talk bridge (F13 to Vocalinux Start/Stop)
+Documentation=https://github.com/VocaHQ/vocalinux
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/stickc2-dictation/bridge/bin/stickc2-bridge
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
