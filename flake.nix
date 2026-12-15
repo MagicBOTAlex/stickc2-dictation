@@ -20,8 +20,17 @@
               exec python ${./desktop/stickc2_bridge.py} "$@"
             '';
           };
+          ota = pkgs.writeShellApplication {
+            name = "stickc2-ota";
+            runtimeInputs = [
+              (pkgs.python3.withPackages (ps: [ ps.bleak ]))
+            ];
+            text = ''
+              exec python ${./tools/ota_ble.py} "$@"
+            '';
+          };
         in {
-          inherit bridge;
+          inherit bridge ota;
           default = bridge;
         });
     };
