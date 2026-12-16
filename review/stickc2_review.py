@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 
-DOUBLE_CLICK_MS = 320
+DOUBLE_CLICK_MS = 420
 APP_TITLE = "StickC2 Dictation Review"
 
 
@@ -241,12 +241,20 @@ def main() -> int:
             self.present()
             return False
 
+        def commit_previous(self) -> bool:
+            # The bridge asks for this before starting a new dictation, so an
+            # earlier unconfirmed draft is inserted instead of being appended
+            # to the next draft (and later deleted along with it).
+            self.insert_and_close()
+            return False
+
         def on_term(self) -> bool:
             Gtk.main_quit()
             return False
 
     app = ReviewWindow()
     signal.signal(signal.SIGUSR1, lambda *_: GLib.idle_add(app.on_usr1))
+    signal.signal(signal.SIGUSR2, lambda *_: GLib.idle_add(app.commit_previous))
     signal.signal(signal.SIGTERM, lambda *_: GLib.idle_add(app.on_term))
     signal.signal(signal.SIGINT, lambda *_: GLib.idle_add(app.on_term))
     Gtk.main()

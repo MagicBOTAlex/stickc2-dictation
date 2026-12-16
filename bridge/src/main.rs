@@ -83,18 +83,28 @@ fn find_device() -> Option<(PathBuf, Device)> {
     None
 }
 
-fn ensure_review_window(review: &mut Option<Child>) {
-    if let Some(child) = review.as_mut() {
-        match child.try_wait() {
-            Ok(None) => {
-                // Already open: ask the GTK window to present itself again.
-                unsafe {
-                    libc::kill(child.id() as i32, libc::SIGUSR1);
+fn replace_review_window(review: &mut Option<Child>) {
+    if let Some(mut child) = review.take() {
+        // A previous review is still open. Commit its draft first so the next
+        // dictation starts with a clean, independent draft: double-clicking to
+        // discard the new one can never delete text from the previous one.
+        unsafe {
+            libc::kill(child.id() as i32, libc::SIGUSR2);
+        }
+        let deadline = std::time::Instant::now() + Duration::from_millis(3000);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(30));
                 }
-                return;
-            }
-            _ => {
-                *review = None;
+                _ => {
+                    unsafe {
+                        libc::kill(child.id() as i32, libc::SIGTERM);
+                    }
+                    let _ = child.wait();
+                    break;
+                }
             }
         }
     }
@@ -175,10 +185,10 @@ fn run_device(
                             match event.value() {
                                 1 if !held => {
                                     held = true;
-                                    // Focus the review window first so
-                                    // Vocalinux's paste lands there instead of
-                                    // in the user's application.
-                                    ensure_review_window(&mut review);
+                                    // Commit any previous draft, then focus a
+                                    // fresh review window so Vocalinux's paste
+                                    // lands in this dictation only.
+                                    replace_review_window(&mut review);
                                     thread::sleep(Duration::from_millis(200));
                                     vocalinux("Start");
                                 }
