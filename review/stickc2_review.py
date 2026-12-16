@@ -5,9 +5,10 @@ Opened by the Rust bridge when button A goes down. It takes focus before
 Vocalinux produces text, so Vocalinux's clipboard paste lands in this window
 instead of the application underneath. The text is editable here.
 
-Enter (button B single click) inserts: copy draft, close window (focus returns
-to the previous application), then Ctrl+V via ydotool. A second B click within
-the double-click window opens a Discard confirmation.
+Enter (button B single click) inserts and submits: copy draft, close window
+(focus returns to the previous application), paste via ydotool, then press
+Enter. A second B click within the double-click window opens a Discard
+confirmation.
 """
 
 from __future__ import annotations
@@ -88,7 +89,7 @@ def main() -> int:
             outer.pack_start(title, False, False, 0)
 
             hint = Gtk.Label(
-                label="Hold A and speak.  B click = Insert  •  B double-click = Discard",
+                label="Hold A and speak.  B click = Insert + Enter  •  B double-click = Discard",
             )
             hint.set_xalign(0.0)
             hint.get_style_context().add_class("dim-label")
@@ -184,7 +185,7 @@ def main() -> int:
             else:
                 self.present()
 
-        def insert_and_close(self) -> None:
+        def insert_and_close(self, submit: bool = True) -> None:
             self.cancel_pending()
             text = self.entry.get_text()
             if not text:
@@ -218,18 +219,34 @@ def main() -> int:
             if not ydotool:
                 log("ydotool not found; text is on the clipboard only")
             else:
-                try:
-                    subprocess.run(
-                        [ydotool, "key", "29:1", "47:1", "47:0", "29:0"],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        check=False,
-                        timeout=3,
-                        env=os.environ,
-                    )
-                except (OSError, subprocess.SubprocessError) as error:
-                    log(f"ydotool paste failed: {error}")
-            log(f"inserted {len(text)} characters")
+                def key(*codes: str) -> bool:
+                    try:
+                        result = subprocess.run(
+                            [ydotool, "key", *codes],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            check=False,
+                            timeout=3,
+                            env=os.environ,
+                        )
+                        return result.returncode == 0
+                    except (OSError, subprocess.SubprocessError) as error:
+                        log(f"ydotool failed: {error}")
+                        return False
+
+                if key("29:1", "47:1", "47:0", "29:0"):
+                    if submit:
+                        # Let the paste land, then confirm/submit with Enter in
+                        # the same B click instead of requiring a second press.
+                        time.sleep(0.25)
+                        key("28:1", "28:0")
+                        log(f"inserted {len(text)} characters and pressed Enter")
+                    else:
+                        # Auto-commit of a previous draft before a new hold:
+                        # keep the text but do not submit the target form.
+                        log(f"inserted {len(text)} characters (previous draft, no Enter)")
+                else:
+                    log("paste failed; draft not submitted")
             Gtk.main_quit()
 
         def on_delete(self, *_args: object) -> bool:
@@ -244,8 +261,9 @@ def main() -> int:
         def commit_previous(self) -> bool:
             # The bridge asks for this before starting a new dictation, so an
             # earlier unconfirmed draft is inserted instead of being appended
-            # to the next draft (and later deleted along with it).
-            self.insert_and_close()
+            # to the next draft (and later deleted along with it). Don't press
+            # Enter here: this is preservation, not a user confirmation.
+            self.insert_and_close(submit=False)
             return False
 
         def on_term(self) -> bool:
