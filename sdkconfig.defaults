@@ -34,9 +34,9 @@ CONFIG_PM_ENABLE=y
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_80=y
 CONFIG_FREERTOS_USE_TICKLESS_IDLE=n
 
-# Deep sleep after 5 minutes without button activity (including while
+# Deep sleep after 15 minutes without button activity (including while
 # connected and idle). Button A wakes the Stick and restarts the app.
-CONFIG_APP_IDLE_SLEEP_SECONDS=300
+CONFIG_APP_IDLE_SLEEP_SECONDS=900
 
 # Application layout: two 0x3f0000 OTA slots in the 8 MB flash. NVS stays at
 # 0x9000..0xf000, so existing bonds are preserved across the first migration.

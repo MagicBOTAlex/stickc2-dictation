@@ -12,7 +12,7 @@ menu "StickC2 dictation"
     config APP_IDLE_SLEEP_SECONDS
         int "Deep sleep after this many seconds without button activity"
         range 5 3600
-        default 300
+        default 900
         help
             The Stick enters deep sleep even while BLE is idle-connected.
             Pressing button A wakes it via EXT0 and it reconnects to the
