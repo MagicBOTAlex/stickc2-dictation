@@ -3,7 +3,7 @@ use std::error::Error;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -83,6 +83,42 @@ fn find_device() -> Option<(PathBuf, Device)> {
     None
 }
 
+fn ensure_review_window(review: &mut Option<Child>) {
+    if let Some(child) = review.as_mut() {
+        match child.try_wait() {
+            Ok(None) => {
+                // Already open: ask the GTK window to present itself again.
+                unsafe {
+                    libc::kill(child.id() as i32, libc::SIGUSR1);
+                }
+                return;
+            }
+            _ => {
+                *review = None;
+            }
+        }
+    }
+
+    let binary = env::var("STICKC2_REVIEW_BIN")
+        .unwrap_or_else(|_| "stickc2-review".to_string());
+    match Command::new(&binary)
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn()
+    {
+        Ok(child) => {
+            log(&format!("opened review window (pid {})", child.id()));
+            *review = Some(child);
+        }
+        Err(error) => {
+            log(&format!(
+                "could not open review window '{binary}': {error}"
+            ));
+        }
+    }
+}
+
 fn build_virtual_keyboard(device: &Device) -> io::Result<VirtualDevice> {
     let mut keys = match device.supported_keys() {
         Some(keys) => keys.iter().collect::<AttributeSet<KeyCode>>(),
@@ -128,6 +164,7 @@ fn run_device(
     let syn_report = SynchronizationCode::SYN_REPORT.0;
     let mut pending: Vec<InputEvent> = Vec::new();
     let mut result = Ok(());
+    let mut review: Option<Child> = None;
 
     while !terminate.load(Ordering::Relaxed) {
         match device.fetch_events() {
@@ -138,6 +175,11 @@ fn run_device(
                             match event.value() {
                                 1 if !held => {
                                     held = true;
+                                    // Focus the review window first so
+                                    // Vocalinux's paste lands there instead of
+                                    // in the user's application.
+                                    ensure_review_window(&mut review);
+                                    thread::sleep(Duration::from_millis(200));
                                     vocalinux("Start");
                                 }
                                 0 if held => {
@@ -178,6 +220,12 @@ fn run_device(
     if held {
         vocalinux("Stop");
     }
+    if let Some(mut child) = review.take() {
+        unsafe {
+            libc::kill(child.id() as i32, libc::SIGTERM);
+        }
+        let _ = child.wait();
+    }
     let _ = device.ungrab();
     log("device released");
     result
@@ -189,7 +237,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     flag::register(SIGINT, Arc::clone(&terminate))?;
 
     log(&format!(
-        "waiting for keyboard '{DEVICE_NAME}' (F13 -> Vocalinux Start/Stop, other keys forwarded)"
+        "waiting for keyboard '{DEVICE_NAME}' (F13 -> review window + Vocalinux Start/Stop, other keys forwarded)"
     ));
 
     while !terminate.load(Ordering::Relaxed) {
