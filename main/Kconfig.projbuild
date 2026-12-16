@@ -14,8 +14,10 @@ menu "StickC2 dictation"
         range 5 3600
         default 900
         help
-            The Stick enters deep sleep even while BLE is idle-connected.
-            Pressing button A wakes it via EXT0 and it reconnects to the
-            bonded host. A wake press is queued until the HID link is ready.
+            The Stick enters deep sleep even while BLE is idle-connected,
+            unless external power/charging is detected from the battery
+            voltage trend or near-full voltage. Pressing button A wakes it via
+            EXT0 and it reconnects to the bonded host. A wake press is queued
+            until the HID link is ready.
 
 endmenu

@@ -80,6 +80,15 @@ static void power_task(void *arg)
             continue;
         }
 
+        /* StickC Plus2 has no dedicated VBUS pin; this is inferred from the
+         * battery voltage trend / near-full voltage. Stay awake while external
+         * power is likely present instead of running the sleep countdown. */
+        if (battery_external_power_likely()) {
+            ESP_LOGI(TAG, "external power detected; staying awake (next check in %d s)",
+                     CONFIG_APP_IDLE_SLEEP_SECONDS);
+            continue;
+        }
+
         ESP_LOGI(TAG, "idle for %d s; entering deep sleep (press A to wake)",
                  CONFIG_APP_IDLE_SLEEP_SECONDS);
 

@@ -103,6 +103,7 @@ static void battery_update(void *arg)
         return;
     }
     uint8_t level = battery_percent();
+    (void)battery_external_power_likely();
     esp_err_t err = esp_hidd_dev_battery_set(s_hid_dev, level);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "battery level update failed: %s", esp_err_to_name(err));
