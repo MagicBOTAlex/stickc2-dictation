@@ -63,7 +63,7 @@
               description = "StickC2 dictation and key bridge";
               wantedBy = [ "multi-user.target" ];
               after = [ "bluetooth.service" ];
-              path = [ pkgs.glib ];
+              path = [ pkgs.glib pkgs.bluez ];
               serviceConfig = {
                 Type = "simple";
                 User = cfg.user;
