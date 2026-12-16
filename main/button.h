@@ -2,6 +2,9 @@
 
 #include <stdbool.h>
 
+#define BUTTON_A_GPIO_NUM 37
+#define BUTTON_B_GPIO_NUM 39
+
 typedef void (*button_callback_t)(bool pressed);
 typedef void (*button_action_callback_t)(void);
 

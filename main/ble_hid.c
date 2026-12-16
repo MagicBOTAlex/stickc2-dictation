@@ -89,6 +89,7 @@ static volatile bool s_encrypted;
 static bool s_adv_fast = true;
 static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static esp_timer_handle_t s_battery_timer;
+static ble_hid_ready_callback_t s_ready_callback;
 
 void ble_store_config_init(void);
 
@@ -191,6 +192,9 @@ static int gap_event(struct ble_gap_event *event, void *arg)
                  event->enc_change.status);
         if (s_encrypted) {
             battery_update(NULL);
+            if (s_ready_callback) {
+                s_ready_callback();
+            }
             /* Ask for a power-friendly HID connection: 30-50 ms interval,
              * latency 4, 2 s supervision timeout. The host may choose
              * different values; failures are harmless. */
@@ -319,6 +323,11 @@ void ble_hid_init(void)
 bool ble_hid_ready(void)
 {
     return s_connected && s_encrypted;
+}
+
+void ble_hid_set_ready_callback(ble_hid_ready_callback_t callback)
+{
+    s_ready_callback = callback;
 }
 
 static esp_err_t send_keyboard_report(uint8_t modifier, uint8_t key)

@@ -6,8 +6,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-#define BUTTON_A_GPIO GPIO_NUM_37
-#define BUTTON_B_GPIO GPIO_NUM_39
+#define BUTTON_A_GPIO ((gpio_num_t)BUTTON_A_GPIO_NUM)
+#define BUTTON_B_GPIO ((gpio_num_t)BUTTON_B_GPIO_NUM)
 #define DEBOUNCE_MS 20
 
 static const char *TAG = "button";
@@ -52,7 +52,13 @@ static bool button_b_raw_pressed(void)
 static void button_a_task(void *arg)
 {
     (void)arg;
-    bool pressed = false;
+    bool pressed = button_a_raw_pressed();
+    if (pressed) {
+        /* Deep-sleep wake: the press happened while the ESP32 was off, so
+         * there is no edge to wait for. Report it immediately. */
+        ESP_LOGI(TAG, "button A already held at startup");
+        s_a_callback(true);
+    }
 
     for (;;) {
         /* Block indefinitely while idle; the GPIO edge wakes this task. */
@@ -78,7 +84,12 @@ static void button_a_task(void *arg)
 static void button_b_task(void *arg)
 {
     (void)arg;
-    bool pressed = false;
+    bool pressed = button_b_raw_pressed();
+    if (pressed) {
+        /* Deep-sleep wake by clicking B: there is no press edge after boot. */
+        ESP_LOGI(TAG, "button B already held at startup");
+        s_b_click_callback();
+    }
 
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);

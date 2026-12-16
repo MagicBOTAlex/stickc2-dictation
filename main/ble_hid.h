@@ -19,3 +19,7 @@ esp_err_t ble_hid_send_f13(bool pressed);
 
 /* Send Enter (key down, short hold, key up). */
 esp_err_t ble_hid_send_enter(void);
+
+/* Called once the link is connected and encrypted (also after a reconnect). */
+typedef void (*ble_hid_ready_callback_t)(void);
+void ble_hid_set_ready_callback(ble_hid_ready_callback_t callback);

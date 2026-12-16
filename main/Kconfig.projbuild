@@ -9,4 +9,13 @@ menu "StickC2 dictation"
             the HID path and desktop bridge without physically pressing
             buttons. Off in normal builds.
 
+    config APP_IDLE_SLEEP_SECONDS
+        int "Deep sleep after this many seconds without button activity"
+        range 5 3600
+        default 300
+        help
+            The Stick enters deep sleep even while BLE is idle-connected.
+            Pressing button A wakes it via EXT0 and it reconnects to the
+            bonded host. A wake press is queued until the HID link is ready.
+
 endmenu

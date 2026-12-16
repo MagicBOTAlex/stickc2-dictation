@@ -1,2 +1,4 @@
 # Test-only overlay: enables the UART F13 test console.
 CONFIG_APP_TEST_CONSOLE=y
+# Shorten the deep-sleep timeout so the sleeping path can be tested quickly.
+CONFIG_APP_IDLE_SLEEP_SECONDS=8

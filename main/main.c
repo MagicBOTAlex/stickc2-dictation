@@ -12,6 +12,7 @@
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_pm.h"
+#include "esp_sleep.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
@@ -20,11 +21,22 @@
 #define GPIO_BUZZER 2
 #define GPIO_LED_IR 19
 #define GPIO_LCD_BACKLIGHT 27
+#define IDLE_SLEEP_MS (CONFIG_APP_IDLE_SLEEP_SECONDS * 1000)
 
 static const char *TAG = "dictation";
 
+static TaskHandle_t s_power_task;
+static volatile bool s_a_held;
+static volatile bool s_a_down_sent;
+static volatile bool s_b_pending;
+
 static void board_early_init(void)
 {
+    /* Release any pad holds left from a previous deep-sleep cycle before
+     * reconfiguring the power-hold pin. */
+    gpio_deep_sleep_hold_dis();
+    gpio_hold_dis(GPIO_POWER_HOLD);
+
     /* M5StickC Plus2 switches off on battery unless GPIO4 is held high. */
     const gpio_config_t hold = {
         .pin_bit_mask = 1ULL << GPIO_POWER_HOLD,
@@ -51,24 +63,107 @@ static void board_early_init(void)
     ESP_ERROR_CHECK(gpio_set_level(GPIO_LCD_BACKLIGHT, 0));
 }
 
+static void idle_activity_touch(void)
+{
+    if (s_power_task) {
+        xTaskNotifyGive(s_power_task);
+    }
+}
+
+static void power_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        /* Any button event restarts the full idle timeout. */
+        uint32_t activity = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(IDLE_SLEEP_MS));
+        if (activity > 0) {
+            continue;
+        }
+
+        ESP_LOGI(TAG, "idle for %d s; entering deep sleep (press A to wake)",
+                 CONFIG_APP_IDLE_SLEEP_SECONDS);
+
+        /* Keep the power latch asserted in deep sleep. Holding all digital
+         * pads also keeps backlight/LED/buzzer low. */
+        esp_err_t hold_err = gpio_hold_en(GPIO_POWER_HOLD);
+        if (hold_err != ESP_OK) {
+            ESP_LOGE(TAG, "power hold failed: %s", esp_err_to_name(hold_err));
+        }
+        gpio_deep_sleep_hold_en();
+
+        /* ESP32 EXT1 cannot wake on "either pin low" (only ALL_LOW or
+         * ANY_HIGH), so use EXT0 on button A, which is the main control.
+         * Button B works again as soon as the device is awake. */
+        esp_err_t wake_err = esp_sleep_enable_ext0_wakeup(
+            (gpio_num_t)BUTTON_A_GPIO_NUM, 0);
+        if (wake_err != ESP_OK) {
+            ESP_LOGE(TAG, "cannot arm wakeup: %s", esp_err_to_name(wake_err));
+            gpio_deep_sleep_hold_dis();
+            gpio_hold_dis(GPIO_POWER_HOLD);
+            continue;
+        }
+        esp_deep_sleep_start();
+    }
+}
+
+static void power_manager_init(void)
+{
+    BaseType_t ok = xTaskCreate(power_task, "power", 3072, NULL, 2, &s_power_task);
+    configASSERT(ok == pdPASS);
+}
+
+/* Runs in the NimBLE host task when the encrypted link becomes ready. */
+static void on_hid_ready(void)
+{
+    if (s_a_held && !s_a_down_sent) {
+        if (ble_hid_send_f13(true) == ESP_OK) {
+            s_a_down_sent = true;
+            ESP_LOGI(TAG, "F13 down (queued from wake/connect)");
+        }
+    }
+    if (s_b_pending) {
+        if (ble_hid_send_enter() == ESP_OK) {
+            s_b_pending = false;
+            ESP_LOGI(TAG, "sent Enter (queued while connecting)");
+        }
+    }
+}
+
 static void on_button(bool pressed)
 {
-    esp_err_t err = ble_hid_send_f13(pressed);
-    if (err == ESP_OK) {
-        ESP_LOGI(TAG, "F13 %s", pressed ? "down" : "up");
-    } else if (err == ESP_ERR_INVALID_STATE) {
-        ESP_LOGW(TAG, "F13 %s skipped: not connected/encrypted",
-                 pressed ? "down" : "up");
+    idle_activity_touch();
+    s_a_held = pressed;
+
+    if (pressed) {
+        if (ble_hid_send_f13(true) == ESP_OK) {
+            s_a_down_sent = true;
+            ESP_LOGI(TAG, "F13 down");
+        } else {
+            s_a_down_sent = false;
+            ESP_LOGW(TAG, "F13 down queued until link is ready");
+        }
+    } else if (s_a_down_sent) {
+        s_a_down_sent = false;
+        if (ble_hid_send_f13(false) == ESP_OK) {
+            ESP_LOGI(TAG, "F13 up");
+        }
+    } else if (ble_hid_ready()) {
+        /* Down was never sent (released before reconnect); clear host state. */
+        ble_hid_send_f13(false);
+        ESP_LOGI(TAG, "F13 up (no queued down)");
+    } else {
+        ESP_LOGI(TAG, "F13 release ignored: no down was sent");
     }
 }
 
 static void on_button_b_click(void)
 {
-    esp_err_t err = ble_hid_send_enter();
-    if (err == ESP_OK) {
+    idle_activity_touch();
+    if (ble_hid_send_enter() == ESP_OK) {
         ESP_LOGI(TAG, "sent Enter");
-    } else if (err == ESP_ERR_INVALID_STATE) {
-        ESP_LOGW(TAG, "Enter skipped: not connected/encrypted");
+    } else {
+        s_b_pending = true;
+        ESP_LOGW(TAG, "Enter queued until link is ready");
     }
 }
 
@@ -107,6 +202,13 @@ void app_main(void)
 {
     board_early_init();
 
+    const esp_sleep_wakeup_cause_t wake_cause = esp_sleep_get_wakeup_cause();
+    if (wake_cause == ESP_SLEEP_WAKEUP_EXT0) {
+        ESP_LOGI(TAG, "woke from deep sleep by button A");
+    } else if (wake_cause != ESP_SLEEP_WAKEUP_UNDEFINED) {
+        ESP_LOGI(TAG, "wakeup cause: %d", (int)wake_cause);
+    }
+
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -126,7 +228,9 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_pm_configure(&pm));
 
     battery_init();
+    ble_hid_set_ready_callback(on_hid_ready);
     ble_hid_init();
+    power_manager_init();
     button_init(on_button, on_button_b_click);
 
     /* With rollback enabled a freshly OTA'd image boots as PENDING_VERIFY.
@@ -148,5 +252,6 @@ void app_main(void)
     configASSERT(ok == pdPASS);
 #endif
 
-    ESP_LOGI(TAG, "ready: hold A = F13; B click = Enter");
+    ESP_LOGI(TAG, "ready: hold A = F13; B click = Enter; idle sleep = %d s",
+             CONFIG_APP_IDLE_SLEEP_SECONDS);
 }
