@@ -7,8 +7,8 @@ instead of the application underneath. The text is editable here.
 
 Enter (button B single click) inserts and submits: copy draft, close window
 (focus returns to the previous application), paste via ydotool, then press
-Enter. A second B click within the double-click window opens a Discard
-confirmation.
+Enter. A second B click within the double-click window cancels immediately
+without inserting anything.
 """
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ def main() -> int:
             outer.pack_start(title, False, False, 0)
 
             hint = Gtk.Label(
-                label="Hold A and speak.  B click = Insert + Enter  •  B double-click = Discard",
+                label="Hold A and speak.  B click = Insert + Enter  •  B double-click = Cancel",
             )
             hint.set_xalign(0.0)
             hint.get_style_context().add_class("dim-label")
@@ -110,8 +110,8 @@ def main() -> int:
             self.status.get_style_context().add_class("dim-label")
             bottom.pack_start(self.status, True, True, 0)
 
-            discard = Gtk.Button(label="Discard")
-            discard.connect("clicked", lambda *_: self.ask_discard())
+            discard = Gtk.Button(label="Cancel")
+            discard.connect("clicked", lambda *_: self.cancel_draft())
             bottom.pack_start(discard, False, False, 0)
 
             self.insert_button = Gtk.Button(label="Insert")
@@ -144,10 +144,10 @@ def main() -> int:
 
         def on_enter(self, _entry: Gtk.Entry) -> None:
             # First Enter schedules Insert after the double-click window; a
-            # second Enter inside that window is a double-click -> Discard.
+            # second Enter inside that window is a double-click -> cancel now.
             if self.pending_insert is not None:
                 self.cancel_pending()
-                self.ask_discard()
+                self.cancel_draft()
                 return
 
             def fire() -> bool:
@@ -157,33 +157,11 @@ def main() -> int:
 
             self.pending_insert = GLib.timeout_add(DOUBLE_CLICK_MS, fire)
 
-        def ask_discard(self) -> None:
+        def cancel_draft(self) -> None:
+            """Double-click B / Cancel: drop the draft immediately, no dialog."""
             self.cancel_pending()
-            if not self.entry.get_text():
-                Gtk.main_quit()
-                return
-            dialog = Gtk.MessageDialog(
-                transient_for=self.window,
-                modal=True,
-                message_type=Gtk.MessageType.QUESTION,
-                buttons=Gtk.ButtonsType.NONE,
-                text="Discard this dictation?",
-            )
-            dialog.format_secondary_text(
-                "The draft will be deleted and nothing will be inserted."
-            )
-            dialog.add_buttons(
-                "Cancel", Gtk.ResponseType.CANCEL,
-                "Discard", Gtk.ResponseType.OK,
-            )
-            dialog.set_default_response(Gtk.ResponseType.CANCEL)
-            response = dialog.run()
-            dialog.destroy()
-            if response == Gtk.ResponseType.OK:
-                log("draft discarded")
-                Gtk.main_quit()
-            else:
-                self.present()
+            log("draft cancelled")
+            Gtk.main_quit()
 
         def insert_and_close(self, submit: bool = True) -> None:
             self.cancel_pending()
