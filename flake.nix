@@ -32,40 +32,14 @@
             '';
           };
 
-          review = pkgs.stdenvNoCC.mkDerivation {
-            pname = "stickc2-review";
-            version = "0.1.0";
-            src = lib.cleanSource ./review;
-            nativeBuildInputs = [
-              pkgs.wrapGAppsHook3
-              pkgs.gobject-introspection
-              pkgs.gtk3
-            ];
-            buildInputs = [
-              (pkgs.python3.withPackages (ps: [ ps.pygobject3 ]))
-              pkgs.gtk3
-              pkgs.gdk-pixbuf
-              pkgs.pango
-              pkgs.at-spi2-core
-              pkgs.wayland
-              pkgs.glib
-            ];
-            installPhase = ''
-              runHook preInstall
-              install -Dm755 stickc2_review.py "$out/bin/stickc2-review"
-              runHook postInstall
-            '';
-            meta.mainProgram = "stickc2-review";
-          };
         in {
-          inherit bridge ota review;
+          inherit bridge ota;
           default = bridge;
         });
 
       nixosModules.default = { config, lib, pkgs, ... }:
         let
           cfg = config.services.stickc2-dictation;
-          review = self.packages.${pkgs.stdenv.hostPlatform.system}.review;
         in {
           options.services.stickc2-dictation = {
             enable = lib.mkEnableOption "M5StickC Plus2 dictation desktop bridge";
@@ -89,10 +63,7 @@
               description = "StickC2 dictation and key bridge";
               wantedBy = [ "multi-user.target" ];
               after = [ "bluetooth.service" ];
-              environment = {
-                STICKC2_REVIEW_BIN = lib.getExe review;
-              };
-              path = [ pkgs.glib review pkgs.wl-clipboard pkgs.ydotool ];
+              path = [ pkgs.glib ];
               serviceConfig = {
                 Type = "simple";
                 User = cfg.user;
