@@ -55,6 +55,7 @@
               install -Dm755 stickc2_review.py "$out/bin/stickc2-review"
               runHook postInstall
             '';
+            meta.mainProgram = "stickc2-review";
           };
         in {
           inherit bridge ota review;
