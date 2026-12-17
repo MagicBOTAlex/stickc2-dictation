@@ -21,6 +21,11 @@ esp_err_t ble_hid_send_f13(bool pressed);
 /* Send Enter (key down, short hold, key up). */
 esp_err_t ble_hid_send_enter(void);
 
+/* Request fast connection parameters for the duration of an OTA transfer,
+ * then restore the idle low-power parameters on abort/failure. */
+void ble_hid_request_fast_conn(void);
+void ble_hid_request_idle_conn(void);
+
 /* Disconnect cleanly and stop advertising before entering deep sleep. */
 void ble_hid_prepare_sleep(void);
 

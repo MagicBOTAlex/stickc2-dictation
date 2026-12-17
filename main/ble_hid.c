@@ -43,6 +43,12 @@
 #define FALLBACK_CONN_LATENCY 8
 #define FALLBACK_CONN_TIMEOUT_MS 8000
 
+/* Fast parameters used while an OTA upload is in progress. */
+#define FAST_CONN_ITVL_MIN_MS 15
+#define FAST_CONN_ITVL_MAX_MS 30
+#define FAST_CONN_LATENCY 0
+#define FAST_CONN_TIMEOUT_MS 4000
+
 /* Standard boot-keyboard report map: 8-byte input report (report ID 1):
  * modifiers, reserved, 6 key slots; plus the 5-bit LED output report. */
 static const uint8_t keyboard_report_map[] = {
@@ -117,6 +123,7 @@ static int s_update_rc;
 static int s_update_events;
 static int s_update_status;
 static int s_update_attempts;
+static bool s_ota_fast;
 
 void ble_store_config_init(void);
 
@@ -135,9 +142,38 @@ static void l2cap_update_cb(uint16_t conn_handle, int status, void *arg)
         return;
     }
     ESP_LOGW(TAG, "L2CAP connection update failed: %d", status);
-    if (!s_fallback_tried) {
+    if (!s_fallback_tried && !s_ota_fast) {
         s_fallback_tried = true;
         request_conn_params(conn_handle, true);
+    }
+}
+
+static void l2cap_fast_cb(uint16_t conn_handle, int status, void *arg)
+{
+    (void)conn_handle;
+    (void)arg;
+    s_update_events++;
+    s_update_status = status;
+    if (status == 0) {
+        ESP_LOGI(TAG, "L2CAP fast connection update accepted");
+    } else {
+        ESP_LOGW(TAG, "L2CAP fast connection update failed: %d", status);
+    }
+}
+
+static void request_fast_conn(uint16_t conn_handle)
+{
+    struct ble_l2cap_sig_update_params params = {
+        .itvl_min = BLE_GAP_CONN_ITVL_MS(FAST_CONN_ITVL_MIN_MS),
+        .itvl_max = BLE_GAP_CONN_ITVL_MS(FAST_CONN_ITVL_MAX_MS),
+        .slave_latency = FAST_CONN_LATENCY,
+        .timeout_multiplier = BLE_GAP_SUPERVISION_TIMEOUT_MS(FAST_CONN_TIMEOUT_MS),
+    };
+    int rc = ble_l2cap_sig_update(conn_handle, &params, l2cap_fast_cb, NULL);
+    s_update_rc = rc;
+    s_update_attempts++;
+    if (rc != 0) {
+        ESP_LOGW(TAG, "L2CAP fast update request failed: %d", rc);
     }
 }
 
@@ -270,6 +306,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
         s_connected = false;
         s_encrypted = false;
+        s_ota_fast = false;
         ota_ble_on_disconnect();
         if (!s_sleeping) {
             advertise(true);
@@ -286,9 +323,11 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             if (s_ready_callback) {
                 s_ready_callback();
             }
-            s_fallback_tried = false;
-            snapshot_conn();
-            request_conn_params(event->enc_change.conn_handle, false);
+            if (!s_ota_fast) {
+                s_fallback_tried = false;
+                snapshot_conn();
+                request_conn_params(event->enc_change.conn_handle, false);
+            }
         }
         return 0;
 
@@ -299,7 +338,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         if (event->conn_update.status != 0) {
             ESP_LOGW(TAG, "connection update rejected, status=%d",
                      event->conn_update.status);
-            if (!s_fallback_tried) {
+            if (!s_fallback_tried && !s_ota_fast) {
                 s_fallback_tried = true;
                 request_conn_params(conn_handle, true);
             }
@@ -426,6 +465,24 @@ void ble_hid_set_ready_callback(ble_hid_ready_callback_t callback)
     s_ready_callback = callback;
 }
 
+void ble_hid_request_fast_conn(void)
+{
+    s_ota_fast = true;
+    if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+        request_fast_conn(s_conn_handle);
+    }
+}
+
+void ble_hid_request_idle_conn(void)
+{
+    s_ota_fast = false;
+    if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+        s_fallback_tried = false;
+        snapshot_conn();
+        request_conn_params(s_conn_handle, false);
+    }
+}
+
 void ble_hid_prepare_sleep(void)
 {
     s_sleeping = true;
@@ -448,14 +505,14 @@ void ble_hid_diag(char *out, size_t len)
     int pm_ok = (esp_pm_get_configuration(&pm) == ESP_OK);
     snprintf(out, len,
              "conn=%u,%u,%u ready=%d sleeping=%d vbat=%d ext_power=%d "
-             "idle=%u cpu=%d-%d upd=%d/%d/%d/%d/%d",
+             "idle=%u cpu=%d-%d upd=%d/%d/%d/%d/%d ota=%d",
              s_conn_itvl_ms, s_conn_latency, s_conn_timeout_ms,
              ble_hid_ready() ? 1 : 0, s_sleeping ? 1 : 0,
              battery_millivolts(), battery_external_power_likely() ? 1 : 0,
              (unsigned)CONFIG_APP_IDLE_SLEEP_SECONDS,
              pm_ok ? pm.min_freq_mhz : -1, pm_ok ? pm.max_freq_mhz : -1,
              s_update_rc, s_update_events, s_update_status, s_update_attempts,
-             s_fallback_tried ? 1 : 0);
+             s_fallback_tried ? 1 : 0, s_ota_fast ? 1 : 0);
 }
 
 static esp_err_t send_keyboard_report(uint8_t modifier, uint8_t key)

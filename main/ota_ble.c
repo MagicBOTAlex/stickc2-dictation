@@ -118,6 +118,7 @@ static int ota_fail(esp_err_t err, const char *what)
 {
     s_last_error = err;
     s_state = OTA_STATE_FAILED;
+    ble_hid_request_idle_conn();
     ESP_LOGE(TAG, "%s failed: %s", what, esp_err_to_name(err));
     return BLE_ATT_ERR_UNLIKELY;
 }
@@ -179,20 +180,9 @@ static int handle_control(const uint8_t *buf, size_t len, uint16_t conn_handle)
                  PRIx32, (unsigned)size, s_update_partition->label,
                  s_update_partition->address);
 
-        /* Faster connection (15-30 ms, no latency) for the transfer. The
-         * host may ignore or override this; failures are harmless. */
-        const struct ble_gap_upd_params fast = {
-            .itvl_min = BLE_GAP_CONN_ITVL_MS(15),
-            .itvl_max = BLE_GAP_CONN_ITVL_MS(30),
-            .latency = 0,
-            .supervision_timeout = BLE_GAP_SUPERVISION_TIMEOUT_MS(4000),
-            .min_ce_len = 0,
-            .max_ce_len = 0,
-        };
-        int rc = ble_gap_update_params(conn_handle, &fast);
-        if (rc != 0) {
-            ESP_LOGW(TAG, "fast connection request failed: %d", rc);
-        }
+        /* Faster connection (15-30 ms, no latency) for the transfer, via
+         * the L2CAP path Linux accepts for peripheral requests. */
+        ble_hid_request_fast_conn();
         return 0;
     }
 
@@ -245,6 +235,7 @@ static int handle_control(const uint8_t *buf, size_t len, uint16_t conn_handle)
             return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
         }
         abort_active();
+        ble_hid_request_idle_conn();
         s_state = OTA_STATE_IDLE;
         s_last_error = ESP_OK;
         ESP_LOGI(TAG, "update aborted by host");
