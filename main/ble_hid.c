@@ -29,19 +29,28 @@
 #define HID_KEY_F13 0x68
 #define HID_KEY_ENTER 0x28
 
-/* Idle-link parameters: longer interval and high slave latency cut radio
- * wakeups roughly 10x. Pending HID reports wake the controller immediately,
- * and OTA switches back to a fast interval on START. */
-#define IDLE_CONN_ITVL_MIN_MS 60
-#define IDLE_CONN_ITVL_MAX_MS 100
-#define IDLE_CONN_LATENCY 10
-#define IDLE_CONN_TIMEOUT_MS 8000
+/* Linux stores the last parameters a peripheral got accepted (in
+ * /var/lib/bluetooth/.../info [ConnectionParameters]) and reuses them for
+ * every later host-initiated connect. With anything but its defaults stored
+ * (tested 97 ms/lat 10 and 75 ms/lat 0) those connects hang in BT_CONNECT and
+ * the Stick never reconnects; established links also dropped with
+ * supervision timeouts. So by default the Stick keeps the host's own
+ * parameters (30-50 ms, latency 0) and never requests an update. With light
+ * sleep disabled the CPU dominates idle draw, so little battery is lost; the
+ * real saving is deep sleep after the idle timeout. */
+#define REQUEST_IDLE_CONN_PARAMS 0
+
+/* Idle-link parameters, only used when REQUEST_IDLE_CONN_PARAMS is set. */
+#define IDLE_CONN_ITVL_MIN_MS 50
+#define IDLE_CONN_ITVL_MAX_MS 75
+#define IDLE_CONN_LATENCY 0
+#define IDLE_CONN_TIMEOUT_MS 5000
 
 /* Conservative fallback if the host rejects the first request. */
 #define FALLBACK_CONN_ITVL_MIN_MS 30
 #define FALLBACK_CONN_ITVL_MAX_MS 50
-#define FALLBACK_CONN_LATENCY 8
-#define FALLBACK_CONN_TIMEOUT_MS 8000
+#define FALLBACK_CONN_LATENCY 0
+#define FALLBACK_CONN_TIMEOUT_MS 5000
 
 /* Fast parameters used while an OTA upload is in progress. */
 #define FAST_CONN_ITVL_MIN_MS 15
@@ -113,6 +122,7 @@ static volatile bool s_encrypted;
 static bool s_adv_fast = true;
 static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static esp_timer_handle_t s_battery_timer;
+static esp_timer_handle_t s_idle_conn_timer;
 static ble_hid_ready_callback_t s_ready_callback;
 static volatile bool s_sleeping;
 static bool s_fallback_tried;
@@ -130,7 +140,9 @@ void ble_store_config_init(void);
 static void advertise(bool fast);
 static int gap_event(struct ble_gap_event *event, void *arg);
 static void request_conn_params(uint16_t conn_handle, bool fallback);
+static void request_fast_conn(uint16_t conn_handle);
 static void snapshot_conn(void);
+static void idle_conn_timer_cb(void *arg);
 
 static void l2cap_update_cb(uint16_t conn_handle, int status, void *arg)
 {
@@ -158,6 +170,19 @@ static void l2cap_fast_cb(uint16_t conn_handle, int status, void *arg)
         ESP_LOGI(TAG, "L2CAP fast connection update accepted");
     } else {
         ESP_LOGW(TAG, "L2CAP fast connection update failed: %d", status);
+    }
+}
+
+/* Wait until HOG service discovery / encryption setup is done before
+ * requesting the high-latency idle link; otherwise GATT setup stalls. */
+static void idle_conn_timer_cb(void *arg)
+{
+    (void)arg;
+    if (!s_sleeping && !s_ota_fast && s_conn_handle != BLE_HS_CONN_HANDLE_NONE &&
+        ble_hid_ready()) {
+        s_fallback_tried = false;
+        snapshot_conn();
+        request_conn_params(s_conn_handle, false);
     }
 }
 
@@ -228,11 +253,17 @@ static void advertise(bool fast)
         params.itvl_min = BLE_GAP_ADV_ITVL_MS(30);
         params.itvl_max = BLE_GAP_ADV_ITVL_MS(50);
     } else {
-        params.itvl_min = BLE_GAP_ADV_ITVL_MS(2000);
-        params.itvl_max = BLE_GAP_ADV_ITVL_MS(3000);
+        /* Keep the fallback interval sparse enough to save radio power, but
+         * short enough that hosts reliably discover/reconnect (2-3 s was too
+         * sparse and made connection attempts time out). */
+        params.itvl_min = BLE_GAP_ADV_ITVL_MS(300);
+        params.itvl_max = BLE_GAP_ADV_ITVL_MS(500);
     }
 
-    rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, fast ? 30000 : 0,
+    /* NimBLE expects BLE_HS_FOREVER (not 0) for no advertising timeout;
+     * passing 0 caused slow advertising to expire immediately on every call. */
+    rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL,
+                           fast ? 30000 : BLE_HS_FOREVER,
                            &params, gap_event, NULL);
     if (rc != 0) {
         ESP_LOGE(TAG, "advertising start failed: %d", rc);
@@ -294,10 +325,14 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             s_conn_handle = event->connect.conn_handle;
             s_connected = true;
             s_encrypted = false;
+            s_ota_fast = false;
+            s_fallback_tried = false;
             ESP_LOGI(TAG, "connected, handle=%u", s_conn_handle);
         } else {
             ESP_LOGW(TAG, "connect failed: %d", event->connect.status);
-            advertise(false);
+            if (!ble_gap_adv_active()) {
+                advertise(false);
+            }
         }
         return 0;
 
@@ -307,6 +342,9 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         s_connected = false;
         s_encrypted = false;
         s_ota_fast = false;
+        if (s_idle_conn_timer) {
+            esp_timer_stop(s_idle_conn_timer);
+        }
         ota_ble_on_disconnect();
         if (!s_sleeping) {
             advertise(true);
@@ -323,10 +361,11 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             if (s_ready_callback) {
                 s_ready_callback();
             }
-            if (!s_ota_fast) {
-                s_fallback_tried = false;
-                snapshot_conn();
-                request_conn_params(event->enc_change.conn_handle, false);
+            snapshot_conn();
+            if (REQUEST_IDLE_CONN_PARAMS && !s_ota_fast && s_idle_conn_timer) {
+                esp_timer_stop(s_idle_conn_timer);
+                esp_timer_start_once(s_idle_conn_timer, 4000LL * 1000);
+                ESP_LOGI(TAG, "idle connection parameters scheduled in 4 s");
             }
         }
         return 0;
@@ -338,7 +377,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         if (event->conn_update.status != 0) {
             ESP_LOGW(TAG, "connection update rejected, status=%d",
                      event->conn_update.status);
-            if (!s_fallback_tried && !s_ota_fast) {
+            if (REQUEST_IDLE_CONN_PARAMS && !s_fallback_tried && !s_ota_fast) {
                 s_fallback_tried = true;
                 request_conn_params(conn_handle, true);
             }
@@ -451,6 +490,11 @@ void ble_hid_init(void)
     };
     ESP_ERROR_CHECK(esp_timer_create(&timer_args, &s_battery_timer));
     ESP_ERROR_CHECK(esp_timer_start_periodic(s_battery_timer, 60LL * 1000 * 1000));
+    const esp_timer_create_args_t idle_args = {
+        .callback = idle_conn_timer_cb,
+        .name = "idle_conn",
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&idle_args, &s_idle_conn_timer));
 
     ESP_ERROR_CHECK(esp_nimble_enable(host_task));
 }
@@ -468,6 +512,9 @@ void ble_hid_set_ready_callback(ble_hid_ready_callback_t callback)
 void ble_hid_request_fast_conn(void)
 {
     s_ota_fast = true;
+    if (s_idle_conn_timer) {
+        esp_timer_stop(s_idle_conn_timer);
+    }
     if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
         request_fast_conn(s_conn_handle);
     }
@@ -476,16 +523,24 @@ void ble_hid_request_fast_conn(void)
 void ble_hid_request_idle_conn(void)
 {
     s_ota_fast = false;
+    if (s_idle_conn_timer) {
+        esp_timer_stop(s_idle_conn_timer);
+    }
     if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-        s_fallback_tried = false;
+        /* Leaving OTA mode: go back to host-default-like params (30-50 ms,
+         * latency 0) unless high-latency idle params are enabled. */
+        s_fallback_tried = !REQUEST_IDLE_CONN_PARAMS;
         snapshot_conn();
-        request_conn_params(s_conn_handle, false);
+        request_conn_params(s_conn_handle, !REQUEST_IDLE_CONN_PARAMS);
     }
 }
 
 void ble_hid_prepare_sleep(void)
 {
     s_sleeping = true;
+    if (s_idle_conn_timer) {
+        esp_timer_stop(s_idle_conn_timer);
+    }
     if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
         int rc = ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         ESP_LOGI(TAG, "requested clean disconnect before sleep: %d", rc);
