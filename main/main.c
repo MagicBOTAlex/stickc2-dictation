@@ -21,6 +21,13 @@
 #define GPIO_BUZZER 2
 #define GPIO_LED_IR 19
 #define GPIO_LCD_BACKLIGHT 27
+/* Display is unused, but its controller is powered. Keep it in reset and its
+ * interface lines inactive so it cannot draw idle/leakage current. */
+#define GPIO_LCD_CS 5
+#define GPIO_LCD_RST 12
+#define GPIO_LCD_SCK 13
+#define GPIO_LCD_DC 14
+#define GPIO_LCD_MOSI 15
 #define IDLE_SLEEP_MS (CONFIG_APP_IDLE_SLEEP_SECONDS * 1000)
 
 static const char *TAG = "dictation";
@@ -61,6 +68,22 @@ static void board_early_init(void)
     ESP_ERROR_CHECK(gpio_set_level(GPIO_BUZZER, 0));
     ESP_ERROR_CHECK(gpio_set_level(GPIO_LED_IR, 0));
     ESP_ERROR_CHECK(gpio_set_level(GPIO_LCD_BACKLIGHT, 0));
+
+    const gpio_config_t lcd = {
+        .pin_bit_mask = (1ULL << GPIO_LCD_CS) | (1ULL << GPIO_LCD_RST) |
+                        (1ULL << GPIO_LCD_SCK) | (1ULL << GPIO_LCD_DC) |
+                        (1ULL << GPIO_LCD_MOSI),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&lcd));
+    ESP_ERROR_CHECK(gpio_set_level(GPIO_LCD_RST, 0));
+    ESP_ERROR_CHECK(gpio_set_level(GPIO_LCD_CS, 1));
+    ESP_ERROR_CHECK(gpio_set_level(GPIO_LCD_SCK, 0));
+    ESP_ERROR_CHECK(gpio_set_level(GPIO_LCD_DC, 0));
+    ESP_ERROR_CHECK(gpio_set_level(GPIO_LCD_MOSI, 0));
 }
 
 static void idle_activity_touch(void)
@@ -92,8 +115,12 @@ static void power_task(void *arg)
         ESP_LOGI(TAG, "idle for %d s; entering deep sleep (press A to wake)",
                  CONFIG_APP_IDLE_SLEEP_SECONDS);
 
+        /* Tell the host the link is going away instead of leaving it to time
+         * out, then let the radio settle before powering down. */
+        ble_hid_prepare_sleep();
+
         /* Keep the power latch asserted in deep sleep. Holding all digital
-         * pads also keeps backlight/LED/buzzer low. */
+         * pads also keeps backlight/LED/buzzer/LCD low. */
         esp_err_t hold_err = gpio_hold_en(GPIO_POWER_HOLD);
         if (hold_err != ESP_OK) {
             ESP_LOGE(TAG, "power hold failed: %s", esp_err_to_name(hold_err));
@@ -225,16 +252,38 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(err);
 
-    /* CPU runs at 40 MHz idle and ramps to 80 MHz for BLE/UI work. Light sleep
-     * is intentionally disabled: the ESP32 needs an external 32 kHz clock for
-     * BLE modem sleep plus light sleep, and the StickC Plus2 does not wire one
-     * to the ESP32. Bluetooth modem sleep itself is enabled in sdkconfig. */
+    /* Between BLE events the CPU drops to 10 MHz (XTAL/4) instead of 40 MHz,
+     * and ramps to 80 MHz whenever the Bluetooth controller is active. Light
+     * sleep is intentionally disabled: the ESP32 needs an external 32 kHz
+     * clock for BLE modem sleep plus light sleep, and the StickC Plus2 does
+     * not wire one to the ESP32. Bluetooth modem sleep itself is enabled in
+     * sdkconfig. Fall back to higher minimum frequencies if a value is
+     * rejected so a bad PM config can never brick the boot. */
     esp_pm_config_t pm = {
         .max_freq_mhz = 80,
-        .min_freq_mhz = 40,
+        .min_freq_mhz = 10,
         .light_sleep_enable = false,
     };
-    ESP_ERROR_CHECK(esp_pm_configure(&pm));
+    esp_err_t pm_err = esp_pm_configure(&pm);
+    if (pm_err != ESP_OK) {
+        ESP_LOGW(TAG, "min CPU 10 MHz rejected (%s); trying 20 MHz",
+                 esp_err_to_name(pm_err));
+        pm.min_freq_mhz = 20;
+        pm_err = esp_pm_configure(&pm);
+    }
+    if (pm_err != ESP_OK) {
+        ESP_LOGW(TAG, "min CPU 20 MHz rejected (%s); using 40 MHz",
+                 esp_err_to_name(pm_err));
+        pm.min_freq_mhz = 40;
+        pm_err = esp_pm_configure(&pm);
+    }
+    if (pm_err != ESP_OK) {
+        ESP_LOGW(TAG, "power management config failed: %s",
+                 esp_err_to_name(pm_err));
+    } else {
+        ESP_LOGI(TAG, "CPU frequency range: %d-%d MHz", pm.min_freq_mhz,
+                 pm.max_freq_mhz);
+    }
 
     battery_init();
     ble_hid_set_ready_callback(on_hid_ready);

@@ -3,10 +3,13 @@
 #include "ota_ble.h"
 
 #include <inttypes.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "esp_bt.h"
 #include "esp_hidd.h"
+#include "esp_pm.h"
+#include "sdkconfig.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -14,6 +17,7 @@
 #include "host/ble_gap.h"
 #include "host/ble_hs.h"
 #include "host/ble_hs_adv.h"
+#include "host/ble_l2cap.h"
 #include "host/ble_store.h"
 #include "host/util/util.h"
 #include "nimble/nimble_port.h"
@@ -24,6 +28,20 @@
 #define HID_REPORT_ID_KEYBOARD 1
 #define HID_KEY_F13 0x68
 #define HID_KEY_ENTER 0x28
+
+/* Idle-link parameters: longer interval and high slave latency cut radio
+ * wakeups roughly 10x. Pending HID reports wake the controller immediately,
+ * and OTA switches back to a fast interval on START. */
+#define IDLE_CONN_ITVL_MIN_MS 60
+#define IDLE_CONN_ITVL_MAX_MS 100
+#define IDLE_CONN_LATENCY 10
+#define IDLE_CONN_TIMEOUT_MS 8000
+
+/* Conservative fallback if the host rejects the first request. */
+#define FALLBACK_CONN_ITVL_MIN_MS 30
+#define FALLBACK_CONN_ITVL_MAX_MS 50
+#define FALLBACK_CONN_LATENCY 8
+#define FALLBACK_CONN_TIMEOUT_MS 8000
 
 /* Standard boot-keyboard report map: 8-byte input report (report ID 1):
  * modifiers, reserved, 6 key slots; plus the 5-bit LED output report. */
@@ -90,11 +108,38 @@ static bool s_adv_fast = true;
 static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static esp_timer_handle_t s_battery_timer;
 static ble_hid_ready_callback_t s_ready_callback;
+static volatile bool s_sleeping;
+static bool s_fallback_tried;
+static uint16_t s_conn_itvl_ms;
+static uint8_t s_conn_latency;
+static uint16_t s_conn_timeout_ms;
+static int s_update_rc;
+static int s_update_events;
+static int s_update_status;
+static int s_update_attempts;
 
 void ble_store_config_init(void);
 
 static void advertise(bool fast);
 static int gap_event(struct ble_gap_event *event, void *arg);
+static void request_conn_params(uint16_t conn_handle, bool fallback);
+static void snapshot_conn(void);
+
+static void l2cap_update_cb(uint16_t conn_handle, int status, void *arg)
+{
+    (void)arg;
+    s_update_events++;
+    s_update_status = status;
+    if (status == 0) {
+        ESP_LOGI(TAG, "L2CAP connection update accepted");
+        return;
+    }
+    ESP_LOGW(TAG, "L2CAP connection update failed: %d", status);
+    if (!s_fallback_tried) {
+        s_fallback_tried = true;
+        request_conn_params(conn_handle, true);
+    }
+}
 
 static void battery_update(void *arg)
 {
@@ -147,8 +192,8 @@ static void advertise(bool fast)
         params.itvl_min = BLE_GAP_ADV_ITVL_MS(30);
         params.itvl_max = BLE_GAP_ADV_ITVL_MS(50);
     } else {
-        params.itvl_min = BLE_GAP_ADV_ITVL_MS(1000);
-        params.itvl_max = BLE_GAP_ADV_ITVL_MS(1500);
+        params.itvl_min = BLE_GAP_ADV_ITVL_MS(2000);
+        params.itvl_max = BLE_GAP_ADV_ITVL_MS(3000);
     }
 
     rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, fast ? 30000 : 0,
@@ -157,6 +202,49 @@ static void advertise(bool fast)
         ESP_LOGE(TAG, "advertising start failed: %d", rc);
     } else {
         ESP_LOGI(TAG, "advertising (%s)", fast ? "fast, 30 s" : "slow");
+    }
+}
+
+static void snapshot_conn(void)
+{
+    struct ble_gap_conn_desc desc;
+    if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE &&
+        ble_gap_conn_find(s_conn_handle, &desc) == 0) {
+        s_conn_itvl_ms = (uint16_t)((desc.conn_itvl * 5U) / 4U);
+        s_conn_latency = desc.conn_latency;
+        s_conn_timeout_ms = (uint16_t)(desc.supervision_timeout * 10U);
+    }
+}
+
+static void request_conn_params(uint16_t conn_handle, bool fallback)
+{
+    /* Linux's LL_CONNECTION_PARAM_REQ handler caps the requested maximum
+     * interval at the host's own value, so use the standard peripheral
+     * L2CAP connection parameter update request. Linux validates only the
+     * generic BLE parameter constraints for L2CAP and then applies them via
+     * its own controller. */
+    struct ble_l2cap_sig_update_params params = {
+        .itvl_min = BLE_GAP_CONN_ITVL_MS(fallback ? FALLBACK_CONN_ITVL_MIN_MS
+                                                  : IDLE_CONN_ITVL_MIN_MS),
+        .itvl_max = BLE_GAP_CONN_ITVL_MS(fallback ? FALLBACK_CONN_ITVL_MAX_MS
+                                                  : IDLE_CONN_ITVL_MAX_MS),
+        .slave_latency = fallback ? FALLBACK_CONN_LATENCY : IDLE_CONN_LATENCY,
+        .timeout_multiplier = BLE_GAP_SUPERVISION_TIMEOUT_MS(
+            fallback ? FALLBACK_CONN_TIMEOUT_MS : IDLE_CONN_TIMEOUT_MS),
+    };
+    int rc = ble_l2cap_sig_update(conn_handle, &params, l2cap_update_cb, NULL);
+    s_update_rc = rc;
+    s_update_attempts++;
+    if (rc != 0) {
+        ESP_LOGW(TAG, "L2CAP update request (%s) failed: %d",
+                 fallback ? "fallback" : "idle", rc);
+        if (!fallback && !s_fallback_tried) {
+            s_fallback_tried = true;
+            request_conn_params(conn_handle, true);
+        }
+    } else {
+        ESP_LOGI(TAG, "sent %s L2CAP connection parameter request",
+                 fallback ? "fallback" : "idle");
     }
 }
 
@@ -183,7 +271,9 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         s_connected = false;
         s_encrypted = false;
         ota_ble_on_disconnect();
-        advertise(true);
+        if (!s_sleeping) {
+            advertise(true);
+        }
         return 0;
 
     case BLE_GAP_EVENT_ENC_CHANGE:
@@ -196,27 +286,32 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             if (s_ready_callback) {
                 s_ready_callback();
             }
-            /* Ask for a power-friendly HID connection: 30-50 ms interval,
-             * latency 4, 2 s supervision timeout. The host may choose
-             * different values; failures are harmless. */
-            struct ble_gap_upd_params params = {
-                .itvl_min = BLE_GAP_CONN_ITVL_MS(30),
-                .itvl_max = BLE_GAP_CONN_ITVL_MS(50),
-                .latency = 4,
-                .supervision_timeout = BLE_GAP_SUPERVISION_TIMEOUT_MS(2000),
-                .min_ce_len = 0,
-                .max_ce_len = 0,
-            };
-            int rc = ble_gap_update_params(event->enc_change.conn_handle, &params);
-            if (rc != 0) {
-                ESP_LOGW(TAG, "connection update request failed: %d", rc);
-            }
+            s_fallback_tried = false;
+            snapshot_conn();
+            request_conn_params(event->enc_change.conn_handle, false);
         }
         return 0;
 
-    case BLE_GAP_EVENT_CONN_UPDATE:
-        ESP_LOGI(TAG, "connection updated, status=%d", event->conn_update.status);
+    case BLE_GAP_EVENT_CONN_UPDATE: {
+        const uint16_t conn_handle = event->conn_update.conn_handle;
+        s_update_events++;
+        s_update_status = event->conn_update.status;
+        if (event->conn_update.status != 0) {
+            ESP_LOGW(TAG, "connection update rejected, status=%d",
+                     event->conn_update.status);
+            if (!s_fallback_tried) {
+                s_fallback_tried = true;
+                request_conn_params(conn_handle, true);
+            }
+            return 0;
+        }
+        s_update_status = 0;
+        snapshot_conn();
+        ESP_LOGI(TAG,
+                 "connection updated: interval=%u ms latency=%u timeout=%u ms",
+                 s_conn_itvl_ms, s_conn_latency, s_conn_timeout_ms);
         return 0;
+    }
 
     case BLE_GAP_EVENT_ADV_COMPLETE:
         ESP_LOGI(TAG, "advertising complete, reason=%d", event->adv_complete.reason);
@@ -329,6 +424,38 @@ bool ble_hid_ready(void)
 void ble_hid_set_ready_callback(ble_hid_ready_callback_t callback)
 {
     s_ready_callback = callback;
+}
+
+void ble_hid_prepare_sleep(void)
+{
+    s_sleeping = true;
+    if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+        int rc = ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        ESP_LOGI(TAG, "requested clean disconnect before sleep: %d", rc);
+    }
+    /* Give the controller a moment to send the terminate indication so the
+     * host does not hold a stale link while the Stick is asleep. */
+    vTaskDelay(pdMS_TO_TICKS(200));
+}
+
+void ble_hid_diag(char *out, size_t len)
+{
+    if (!out || len == 0) {
+        return;
+    }
+    snapshot_conn();
+    esp_pm_config_t pm = {0};
+    int pm_ok = (esp_pm_get_configuration(&pm) == ESP_OK);
+    snprintf(out, len,
+             "conn=%u,%u,%u ready=%d sleeping=%d vbat=%d ext_power=%d "
+             "idle=%u cpu=%d-%d upd=%d/%d/%d/%d/%d",
+             s_conn_itvl_ms, s_conn_latency, s_conn_timeout_ms,
+             ble_hid_ready() ? 1 : 0, s_sleeping ? 1 : 0,
+             battery_millivolts(), battery_external_power_likely() ? 1 : 0,
+             (unsigned)CONFIG_APP_IDLE_SLEEP_SECONDS,
+             pm_ok ? pm.min_freq_mhz : -1, pm_ok ? pm.max_freq_mhz : -1,
+             s_update_rc, s_update_events, s_update_status, s_update_attempts,
+             s_fallback_tried ? 1 : 0);
 }
 
 static esp_err_t send_keyboard_report(uint8_t modifier, uint8_t key)

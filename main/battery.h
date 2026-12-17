@@ -9,6 +9,9 @@ void battery_init(void);
 /* Approximate Li-ion state of charge, 0..100, from the divider voltage. */
 uint8_t battery_percent(void);
 
+/* Latest battery voltage estimate in millivolts (or -1 if ADC unavailable). */
+int battery_millivolts(void);
+
 /*
  * Best-effort external-power/charging detection.
  *

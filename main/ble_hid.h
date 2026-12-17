@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include "esp_err.h"
 
 /* Bring up the BLE HID keyboard and start advertising. */
@@ -19,6 +20,12 @@ esp_err_t ble_hid_send_f13(bool pressed);
 
 /* Send Enter (key down, short hold, key up). */
 esp_err_t ble_hid_send_enter(void);
+
+/* Disconnect cleanly and stop advertising before entering deep sleep. */
+void ble_hid_prepare_sleep(void);
+
+/* Human-readable diagnostics for the GATT diagnostic characteristic. */
+void ble_hid_diag(char *out, size_t len);
 
 /* Called once the link is connected and encrypted (also after a reconnect). */
 typedef void (*ble_hid_ready_callback_t)(void);

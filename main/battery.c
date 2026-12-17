@@ -144,3 +144,8 @@ bool battery_external_power_likely(void)
     }
     return true;
 }
+
+int battery_millivolts(void)
+{
+    return read_vbat_mv();
+}

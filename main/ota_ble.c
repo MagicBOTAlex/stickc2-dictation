@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "ble_hid.h"
+
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
@@ -25,6 +27,7 @@ enum {
     OTA_CHR_CTRL = 1,
     OTA_CHR_DATA = 2,
     OTA_CHR_STATUS = 3,
+    OTA_CHR_DIAG = 4,
 };
 
 enum {
@@ -50,6 +53,9 @@ static const ble_uuid128_t s_data_uuid = BLE_UUID128_INIT(
 static const ble_uuid128_t s_status_uuid = BLE_UUID128_INIT(
     0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x32, 0x6b,
     0x63, 0x69, 0x74, 0x73, 0x2d, 0x61, 0x74, 0x6f);
+static const ble_uuid128_t s_diag_uuid = BLE_UUID128_INIT(
+    0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x32, 0x6b,
+    0x63, 0x69, 0x74, 0x73, 0x2d, 0x61, 0x74, 0x6f);
 
 static int ota_access(uint16_t conn_handle, uint16_t attr_handle,
                       struct ble_gatt_access_ctxt *ctxt, void *arg);
@@ -72,6 +78,12 @@ static const struct ble_gatt_chr_def s_ota_chrs[] = {
         .access_cb = ota_access,
         .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC,
         .arg = (void *)(uintptr_t)OTA_CHR_STATUS,
+    },
+    {
+        .uuid = &s_diag_uuid.u,
+        .access_cb = ota_access,
+        .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC,
+        .arg = (void *)(uintptr_t)OTA_CHR_DIAG,
     },
     {0},
 };
@@ -278,6 +290,12 @@ static int ota_access(uint16_t conn_handle, uint16_t attr_handle,
     uintptr_t chr = (uintptr_t)arg;
 
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        if (chr == OTA_CHR_DIAG) {
+            char diag[160];
+            ble_hid_diag(diag, sizeof(diag));
+            int rc = os_mbuf_append(ctxt->om, diag, strlen(diag));
+            return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        }
         if (chr != OTA_CHR_STATUS) {
             return BLE_ATT_ERR_READ_NOT_PERMITTED;
         }
@@ -288,6 +306,14 @@ static int ota_access(uint16_t conn_handle, uint16_t attr_handle,
         ota_put_le32(status + 5, (uint32_t)s_written);
         ota_put_le32(status + 9, (uint32_t)s_expected);
         int rc = os_mbuf_append(ctxt->om, status, sizeof(status));
+        if (rc != 0) {
+            return BLE_ATT_ERR_INSUFFICIENT_RES;
+        }
+        /* Append ASCII diagnostics after the fixed 13-byte status. Older
+         * uploaders decode the first 13 bytes and ignore the tail. */
+        char diag[160];
+        ble_hid_diag(diag, sizeof(diag));
+        rc = os_mbuf_append(ctxt->om, diag, strlen(diag));
         return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
     }
 

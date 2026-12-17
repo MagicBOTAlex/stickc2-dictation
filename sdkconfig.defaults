@@ -28,16 +28,17 @@ CONFIG_BTDM_CTRL_MODEM_SLEEP=y
 CONFIG_BTDM_CTRL_MODEM_SLEEP_MODE_ORIG=y
 CONFIG_BTDM_CTRL_LPCLK_SEL_MAIN_XTAL=y
 
-# Dynamic frequency scaling between 40 and 80 MHz. No light sleep: BT stays
-# connected so a button press is reported immediately.
+# Dynamic frequency scaling between 10 and 80 MHz (40 MHz was the previous
+# floor). No light sleep: BT stays connected so a button press is reported
+# immediately.
 CONFIG_PM_ENABLE=y
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_80=y
 CONFIG_FREERTOS_USE_TICKLESS_IDLE=n
 
-# Deep sleep after 15 minutes without button activity (including while
+# Deep sleep after 1 hour without button activity (including while
 # connected and idle), skipped when external power is likely. Button A wakes
 # the Stick and restarts the app.
-CONFIG_APP_IDLE_SLEEP_SECONDS=900
+CONFIG_APP_IDLE_SLEEP_SECONDS=3600
 
 # Application layout: two 0x3f0000 OTA slots in the 8 MB flash. NVS stays at
 # 0x9000..0xf000, so existing bonds are preserved across the first migration.
